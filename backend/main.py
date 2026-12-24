@@ -74,15 +74,19 @@ def daily_summary(day,rows):
  ranked=sorted(signals,key=signals.get,reverse=True)[:3]
  labels=[key.replace('_',' ') for key in ranked]
  if labels:
-  headline='A day of '+', '.join(labels[:-1])+(' and ' if len(labels)>1 else '')+labels[-1]
-  summary='Your writing suggested '+', '.join(labels)+'. '
+  headline='Okay bestie, today was '+('a lot' if any(x in labels for x in ['overwhelm','mental fatigue','self doubt']) else 'a whole little plotline')+'.'
+  summary='Your writing gave '+', '.join(labels)+' energy. '
   if evidence.get(ranked[0]): summary+='The language pointed to '+', '.join(dict.fromkeys(evidence[ranked[0]][:3]))+'. '
   if reflection: summary+='You also connected experiences with their possible effects. '
   if contrast: summary+='There was a shift or contrast in the way you described the day. '
-  summary+='This is a reflection of the words in this day’s entries, not a diagnosis or a certainty about how you feel.'
+  summary+='Basically, your brain was doing the most, but you still showed up. This is a reflection of your words, not a diagnosis or a certainty about how you feel.'
+  if any(x in labels for x in ['overwhelm','mental fatigue','self doubt']): suggestions=['Tiny reset, bestie: pick one next thing—not the whole life plan.','If your thoughts are loud, text someone you trust: “Can I vent for a sec?”']
+  elif any(x in labels for x in ['sadness','loneliness']): suggestions=['Do one soft thing for yourself tonight, even if it is very small.','You do not have to disappear—send one low-effort message to someone safe.']
+  elif any(x in labels for x in ['hope','relief']): suggestions=['Protect this little win. Keep the momentum gentle, not perfect.','Save one sentence about what helped today so future-you can find it.']
+  else: suggestions=['Keep writing like this—one honest sentence is already a check-in.','No pressure to fix everything tonight. Just notice what you need next.']
  else:
-  headline='Your first page is taking shape'; summary='There is not enough language evidence to make a stronger reflection yet. Keep writing in your own words, and BOLNA will learn your personal patterns over time.'
- return {'date':day.isoformat(),'headline':headline,'summary':summary,'signals':labels,'entry_count':len(rows),'words':words}
+  headline='First page unlocked ✦'; summary='Okay bestie, this is the beginning of your personal little archive. Keep writing in your own words and BOLNA will start noticing your patterns over time.'; suggestions=['Start messy. You do not need a perfect opening line.','Try writing what you would normally leave unsent.']
+ return {'date':day.isoformat(),'headline':headline,'summary':summary,'suggestions':suggestions,'signals':labels,'entry_count':len(rows),'words':words}
 def current_admin(u=Depends(current_user)):
  if not u.is_admin: raise HTTPException(403,'Admin access required')
  return u
