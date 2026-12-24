@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, EmailStr
-from sqlalchemy import select, delete as sql_delete, func
+from sqlalchemy import select, delete as sql_delete, func, inspect, text
 from sqlalchemy.exc import IntegrityError
 from .db import Base, engine, SessionLocal, User, Session, Entry as EntryModel
 from .nlp.analyzer import analyze
@@ -22,7 +22,19 @@ app=FastAPI(title='BOLNA API',version='2.0.0',docs_url='/api/docs' if ENV!='prod
 app.add_middleware(CORSMiddleware,allow_origins=ORIGINS,allow_credentials=True,allow_methods=['GET','POST','PUT','DELETE','OPTIONS'],allow_headers=['Content-Type'])
 
 @app.on_event('startup')
-def startup(): Base.metadata.create_all(bind=engine)
+def startup():
+ Base.metadata.create_all(bind=engine)
+ with engine.begin() as conn:
+  columns={c['name'] for c in inspect(conn).get_columns('users')}
+  if 'is_admin' not in columns: conn.execute(text('ALTER TABLE users ADD COLUMN is_admin BOOLEAN NOT NULL DEFAULT FALSE'))
+  if 'is_active' not in columns: conn.execute(text('ALTER TABLE users ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT TRUE'))
+ admin_email=os.getenv('ADMIN_EMAIL','').lower().strip(); admin_password=os.getenv('ADMIN_PASSWORD','')
+ if admin_email and admin_password:
+  s=SessionLocal(); u=s.scalar(select(User).where(User.email==admin_email))
+  if not u:
+   u=User(email=admin_email,name=os.getenv('ADMIN_NAME','BOLNA Admin'),password_hash=hash_pw(admin_password),created_at=now(),is_admin=True,is_active=True); s.add(u)
+  else: u.is_admin=True; u.is_active=True; u.password_hash=hash_pw(admin_password)
+  s.commit(); s.close()
 def db():
  s=SessionLocal()
  try: yield s
@@ -43,13 +55,17 @@ def current_user(request:Request,s=Depends(db)):
  sess=s.get(Session,token_hash(raw))
  if not sess or sess.expires_at.replace(tzinfo=timezone.utc) <= now(): raise HTTPException(401,'Session expired')
  u=s.get(User,sess.user_id)
- if not u: raise HTTPException(401,'Session expired')
+ if not u or not u.is_active: raise HTTPException(401,'Session expired')
  return u
 class Register(BaseModel): name:str=Field(min_length=1,max_length=80); email:EmailStr; password:str=Field(min_length=8,max_length=128)
 class Login(BaseModel): email:EmailStr; password:str
 class EntryIn(BaseModel): title:str=Field(default='',max_length=300); content:str=Field(min_length=1,max_length=100000)
-def user_json(u): return {'id':u.id,'name':u.name,'email':u.email}
+class AdminUserUpdate(BaseModel): is_active:bool
+def user_json(u): return {'id':u.id,'name':u.name,'email':u.email,'is_admin':bool(u.is_admin),'is_active':bool(u.is_active)}
 def entry_json(e): return {'id':e.id,'title':e.title,'content':e.content,'created_at':e.created_at.isoformat(),'updated_at':e.updated_at.isoformat(),'analysis':json.loads(e.analysis_json) if e.analysis_json else None}
+def current_admin(u=Depends(current_user)):
+ if not u.is_admin: raise HTTPException(403,'Admin access required')
+ return u
 
 @app.get('/api/health')
 def health(s=Depends(db)):
@@ -57,14 +73,19 @@ def health(s=Depends(db)):
  except Exception: raise HTTPException(503,'Database unavailable')
 @app.post('/api/auth/register')
 def register(x:Register,response:Response,s=Depends(db)):
- u=User(email=str(x.email).lower().strip(),name=x.name.strip(),password_hash=hash_pw(x.password),created_at=now()); s.add(u)
+ u=User(email=str(x.email).lower().strip(),name=x.name.strip(),password_hash=hash_pw(x.password),created_at=now(),is_admin=False,is_active=True); s.add(u)
  try: s.commit(); s.refresh(u)
  except IntegrityError: s.rollback(); raise HTTPException(409,'An account with this email already exists')
  set_session(response,s,u.id); return {'user':user_json(u)}
 @app.post('/api/auth/login')
 def login(x:Login,response:Response,s=Depends(db)):
  u=s.scalar(select(User).where(User.email==str(x.email).lower().strip()))
- if not u or not verify(x.password,u.password_hash): raise HTTPException(401,'Incorrect email or password')
+ if not u or not u.is_active or not verify(x.password,u.password_hash): raise HTTPException(401,'Incorrect email or password')
+ set_session(response,s,u.id); return {'user':user_json(u)}
+@app.post('/api/admin/login')
+def admin_login(x:Login,response:Response,s=Depends(db)):
+ u=s.scalar(select(User).where(User.email==str(x.email).lower().strip()))
+ if not u or not u.is_admin or not u.is_active or not verify(x.password,u.password_hash): raise HTTPException(401,'Incorrect admin email or password')
  set_session(response,s,u.id); return {'user':user_json(u)}
 @app.post('/api/auth/logout')
 def logout(request:Request,response:Response,s=Depends(db)):
@@ -73,6 +94,28 @@ def logout(request:Request,response:Response,s=Depends(db)):
  response.delete_cookie(COOKIE,path='/',secure=COOKIE_SECURE,samesite=COOKIE_SAMESITE); return {'ok':True}
 @app.get('/api/me')
 def me(u=Depends(current_user)): return user_json(u)
+@app.get('/api/admin/stats')
+def admin_stats(_:User=Depends(current_admin),s=Depends(db)):
+ cutoff=now()-timedelta(days=7)
+ return {
+  'user_count':s.scalar(select(func.count()).select_from(User)),
+  'active_users':s.scalar(select(func.count()).select_from(User).where(User.is_active==True)),
+  'entry_count':s.scalar(select(func.count()).select_from(EntryModel)),
+  'entries_last_7_days':s.scalar(select(func.count()).select_from(EntryModel).where(EntryModel.updated_at>=cutoff)),
+  'new_users_last_7_days':s.scalar(select(func.count()).select_from(User).where(User.created_at>=cutoff)),
+  'privacy':'Journal titles and content are never returned to administrators.'
+ }
+@app.get('/api/admin/users')
+def admin_users(_:User=Depends(current_admin),s=Depends(db)):
+ rows=s.execute(select(User,func.count(EntryModel.id),func.max(EntryModel.updated_at)).outerjoin(EntryModel,EntryModel.user_id==User.id).group_by(User.id).order_by(User.created_at.desc())).all()
+ return [{'id':u.id,'name':u.name,'email':u.email,'created_at':u.created_at.isoformat(),'is_active':bool(u.is_active),'is_admin':bool(u.is_admin),'entry_count':count,'last_active':last.isoformat() if last else None} for u,count,last in rows]
+@app.patch('/api/admin/users/{user_id}')
+def update_admin_user(user_id:int,x:AdminUserUpdate,admin:User=Depends(current_admin),s=Depends(db)):
+ if user_id==admin.id: raise HTTPException(400,'You cannot deactivate your own admin account')
+ u=s.get(User,user_id)
+ if not u: raise HTTPException(404,'User not found')
+ if u.is_admin: raise HTTPException(403,'Admin accounts cannot be changed here')
+ u.is_active=x.is_active; s.commit(); return {'id':u.id,'is_active':bool(u.is_active)}
 @app.get('/api/entries')
 def entries(q:str='',u=Depends(current_user),s=Depends(db)):
  stmt=select(EntryModel).where(EntryModel.user_id==u.id)
