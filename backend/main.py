@@ -63,6 +63,26 @@ class EntryIn(BaseModel): title:str=Field(default='',max_length=300); content:st
 class AdminUserUpdate(BaseModel): is_active:bool
 def user_json(u): return {'id':u.id,'name':u.name,'email':u.email,'is_admin':bool(u.is_admin),'is_active':bool(u.is_active)}
 def entry_json(e): return {'id':e.id,'title':e.title,'content':e.content,'created_at':e.created_at.isoformat(),'updated_at':e.updated_at.isoformat(),'analysis':json.loads(e.analysis_json) if e.analysis_json else None}
+def daily_summary(day,rows):
+ signals={}; evidence={}; words=0; reflection=0; contrast=0
+ for e in rows:
+  words+=len(e.content.split()); a=json.loads(e.analysis_json) if e.analysis_json else analyze(e.content)
+  reflection+=a.get('psycholinguistic',{}).get('causal',{}).get('count',0); contrast+=a.get('psycholinguistic',{}).get('contrast',{}).get('count',0)
+  for key,value in a.get('emotions',{}).items():
+   if value.get('confidence',0)>=.08:
+    signals[key]=signals.get(key,0)+value.get('confidence',0); evidence.setdefault(key,[]).extend(value.get('evidence',[]))
+ ranked=sorted(signals,key=signals.get,reverse=True)[:3]
+ labels=[key.replace('_',' ') for key in ranked]
+ if labels:
+  headline='A day of '+', '.join(labels[:-1])+(' and ' if len(labels)>1 else '')+labels[-1]
+  summary='Your writing suggested '+', '.join(labels)+'. '
+  if evidence.get(ranked[0]): summary+='The language pointed to '+', '.join(dict.fromkeys(evidence[ranked[0]][:3]))+'. '
+  if reflection: summary+='You also connected experiences with their possible effects. '
+  if contrast: summary+='There was a shift or contrast in the way you described the day. '
+  summary+='This is a reflection of the words in this day’s entries, not a diagnosis or a certainty about how you feel.'
+ else:
+  headline='Your first page is taking shape'; summary='There is not enough language evidence to make a stronger reflection yet. Keep writing in your own words, and BOLNA will learn your personal patterns over time.'
+ return {'date':day.isoformat(),'headline':headline,'summary':summary,'signals':labels,'entry_count':len(rows),'words':words}
 def current_admin(u=Depends(current_user)):
  if not u.is_admin: raise HTTPException(403,'Admin access required')
  return u
@@ -116,6 +136,11 @@ def update_admin_user(user_id:int,x:AdminUserUpdate,admin:User=Depends(current_a
  if not u: raise HTTPException(404,'User not found')
  if u.is_admin: raise HTTPException(403,'Admin accounts cannot be changed here')
  u.is_active=x.is_active; s.commit(); return {'id':u.id,'is_active':bool(u.is_active)}
+@app.get('/api/summaries')
+def summaries(u=Depends(current_user),s=Depends(db)):
+ rows=s.scalars(select(EntryModel).where(EntryModel.user_id==u.id).order_by(EntryModel.created_at)).all(); grouped={}
+ for e in rows: grouped.setdefault(e.created_at.date(),[]).append(e)
+ return [daily_summary(day,items) for day,items in sorted(grouped.items(),reverse=True)]
 @app.get('/api/entries')
 def entries(q:str='',u=Depends(current_user),s=Depends(db)):
  stmt=select(EntryModel).where(EntryModel.user_id==u.id)
