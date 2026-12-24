@@ -97,7 +97,12 @@ def dashboard(u=Depends(current_user),s=Depends(db)):
  trend=[]
  for e in rows:
   a=json.loads(e.analysis_json) if e.analysis_json else analyze(e.content); trend.append({'date':e.created_at.date().isoformat(),'words':a['lexical']['total_words'],'diversity':a['lexical']['vocabulary_diversity']})
- return {'entry_count':len(rows),'total_words':sum(len(e.content.split()) for e in rows),'writing_days':len({e.created_at.date() for e in rows}),'trend':trend}
+ dates=sorted({e.created_at.date() for e in rows},reverse=True); streak=0; cursor=now().date()
+ if cursor not in dates: cursor-=timedelta(days=1)
+ for day in dates:
+  if day==cursor: streak+=1; cursor-=timedelta(days=1)
+  elif day<cursor: break
+ return {'entry_count':len(rows),'total_words':sum(len(e.content.split()) for e in rows),'writing_days':len(dates),'current_streak':streak,'trend':trend}
 
 FRONT=ROOT/'frontend'
 if FRONT.exists():
