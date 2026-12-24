@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: bolna-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -k uvicorn.workers.UvicornWorker -w 2 -b 0.0.0.0:$PORT backend.main:app
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: COOKIE_SECURE
+        value: true
+      - key: COOKIE_SAMESITE
+        value: lax
+      - key: DATABASE_URL
+        fromDatabase:
+          name: bolna-db
+          property: connectionString
+
+databases:
+  - name: bolna-db
+    plan: free
+    databaseName: bolna
+    user: bolna
