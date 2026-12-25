@@ -87,6 +87,25 @@ def daily_summary(day,rows):
  else:
   headline='First page unlocked ✦'; summary='Okay bestie, this is the beginning of your personal little archive. Keep writing in your own words and BOLNA will start noticing your patterns over time.'; suggestions=['Start messy. You do not need a perfect opening line.','Try writing what you would normally leave unsent.']
  return {'date':day.isoformat(),'headline':headline,'summary':summary,'suggestions':suggestions,'signals':labels,'entry_count':len(rows),'words':words}
+def streak_count(dates):
+ dates=sorted(set(dates)); best=current=0; previous=None
+ for day in dates:
+  if previous and day==previous+timedelta(days=1): current+=1
+  else: current=1
+  best=max(best,current); previous=day
+ return best
+def stamp_shelf(rows):
+ dates=[e.created_at.date() for e in rows]; happy_dates=[]
+ for e in rows:
+  a=json.loads(e.analysis_json) if e.analysis_json else analyze(e.content); emos=a.get('emotions',{})
+  if any(emos.get(k,{}).get('confidence',0)>=.08 for k in ['happiness','hope','relief']): happy_dates.append(e.created_at.date())
+ best=streak_count(dates); happy=streak_count(happy_dates)
+ return [
+  {'id':'first-page','label':'First page','caption':'you began','unlocked':bool(rows)},
+  {'id':'three-day','label':'3-day streak','caption':'little constellation','unlocked':best>=3,'progress':min(best,3)},
+  {'id':'seven-day','label':'7-day streak','caption':'a whole week of showing up','unlocked':best>=7,'progress':min(best,7)},
+  {'id':'happy-streak','label':'Happy streak','caption':'bright language days','unlocked':happy>=3,'progress':min(happy,3)},
+ ]
 def current_admin(u=Depends(current_user)):
  if not u.is_admin: raise HTTPException(403,'Admin access required')
  return u
@@ -174,7 +193,7 @@ def dashboard(u=Depends(current_user),s=Depends(db)):
  for day in dates:
   if day==cursor: streak+=1; cursor-=timedelta(days=1)
   elif day<cursor: break
- return {'entry_count':len(rows),'total_words':sum(len(e.content.split()) for e in rows),'writing_days':len(dates),'current_streak':streak,'trend':trend}
+ return {'entry_count':len(rows),'total_words':sum(len(e.content.split()) for e in rows),'writing_days':len(dates),'current_streak':streak,'trend':trend,'stamps':stamp_shelf(rows)}
 
 FRONT=ROOT/'frontend'
 if FRONT.exists():
