@@ -63,7 +63,29 @@ class EntryIn(BaseModel): title:str=Field(default='',max_length=300); content:st
 class AdminUserUpdate(BaseModel): is_active:bool
 def user_json(u): return {'id':u.id,'name':u.name,'email':u.email,'is_admin':bool(u.is_admin),'is_active':bool(u.is_active)}
 def entry_json(e): return {'id':e.id,'title':e.title,'content':e.content,'created_at':e.created_at.isoformat(),'updated_at':e.updated_at.isoformat(),'analysis':json.loads(e.analysis_json) if e.analysis_json else None}
-def daily_summary(day,rows):
+EMOTION_NAMES=['happiness','sadness','anger','anxiety','stress','loneliness','hope','uncertainty','calmness','excitement','overwhelm','self_doubt','mental_fatigue','relief']
+def emotion_scores(rows):
+ scores={key:0.0 for key in EMOTION_NAMES}
+ if not rows: return scores
+ for e in rows:
+  a=json.loads(e.analysis_json) if e.analysis_json else analyze(e.content)
+  for key,value in a.get('emotions',{}).items(): scores[key]=scores.get(key,0)+float(value.get('confidence',0))
+ return {key:round(value/len(rows),3) for key,value in scores.items()}
+def compare_period(current,previous,day_number):
+ current_rank=sorted(current.items(),key=lambda item:item[1],reverse=True)
+ previous_rank=sorted(previous.items(),key=lambda item:item[1],reverse=True)
+ top=current_rank[0] if current_rank else ('happiness',0)
+ old_top=previous_rank[0] if previous_rank else None
+ changes=sorted(((key,round(value-previous.get(key,0),3)) for key,value in current.items()),key=lambda item:abs(item[1]),reverse=True)
+ visible=[{'label':key.replace('_',' '),'delta':delta} for key,delta in changes if abs(delta)>=.02][:5]
+ if not previous_rank:
+  report=f'Day {day_number} is your baseline: {top[0].replace("_"," ")} is the strongest language signal so far.'
+ elif top[0]==old_top[0]:
+  report=f'{top[0].replace("_"," ").title()} is still leading the story, but the balance is changing as your journal grows.'
+ else:
+  report=f'The lead shifted from {old_top[0].replace("_"," ")} to {top[0].replace("_"," ")}. That is a change in language, not a diagnosis.'
+ return {'top_signal':top[0].replace('_',' '),'top_score':top[1],'previous_top':old_top[0].replace('_',' ') if old_top else None,'changes':visible,'report':report}
+def daily_summary(day,rows,cumulative=None,previous=None,day_number=1):
  signals={}; evidence={}; words=0; reflection=0; contrast=0
  for e in rows:
   words+=len(e.content.split()); a=json.loads(e.analysis_json) if e.analysis_json else analyze(e.content)
@@ -86,7 +108,8 @@ def daily_summary(day,rows):
   else: suggestions=['Keep writing like this—one honest sentence is already a check-in.','No pressure to fix everything tonight. Just notice what you need next.']
  else:
   headline='First page unlocked ✦'; summary='Okay bestie, this is the beginning of your personal little archive. Keep writing in your own words and BOLNA will start noticing your patterns over time.'; suggestions=['Start messy. You do not need a perfect opening line.','Try writing what you would normally leave unsent.']
- return {'date':day.isoformat(),'headline':headline,'summary':summary,'suggestions':suggestions,'signals':labels,'entry_count':len(rows),'words':words}
+ daily_scores=emotion_scores(rows); cumulative_scores=emotion_scores(cumulative or rows)
+ return {'date':day.isoformat(),'day_number':day_number,'headline':headline,'summary':summary,'suggestions':suggestions,'signals':labels,'signal_scores':daily_scores,'entry_count':len(rows),'words':words,'running_report':compare_period(cumulative_scores,previous or {},day_number),'cumulative_scores':cumulative_scores}
 def streak_count(dates):
  dates=sorted(set(dates)); best=current=0; previous=None
  for day in dates:
@@ -163,7 +186,12 @@ def update_admin_user(user_id:int,x:AdminUserUpdate,admin:User=Depends(current_a
 def summaries(u=Depends(current_user),s=Depends(db)):
  rows=s.scalars(select(EntryModel).where(EntryModel.user_id==u.id).order_by(EntryModel.created_at)).all(); grouped={}
  for e in rows: grouped.setdefault(e.created_at.date(),[]).append(e)
- return [daily_summary(day,items) for day,items in sorted(grouped.items(),reverse=True)]
+ ordered=sorted(grouped.items()); result=[]; cumulative=[]; previous={}
+ for number,(day,items) in enumerate(ordered,1):
+  cumulative.extend(items)
+  report=daily_summary(day,items,cumulative,previous,number)
+  previous=report['cumulative_scores']; result.append(report)
+ return list(reversed(result))
 @app.get('/api/entries')
 def entries(q:str='',u=Depends(current_user),s=Depends(db)):
  stmt=select(EntryModel).where(EntryModel.user_id==u.id)
